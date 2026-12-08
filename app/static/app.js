@@ -7,6 +7,7 @@
     currentStatus: null,
     pollTimer: null,
     isStarting: false,
+    uploadController: null,
     analyticsData: null,
     snapshotImage: null,
     linePoints: [],
@@ -144,6 +145,13 @@
 
   function resetUploadUI() {
     stopPolling();
+    if (state.uploadController) {
+      state.uploadController.abort();
+      state.uploadController = null;
+    }
+    if (state.isStarting && state.currentJobId) {
+      fetch(`/api/cancel/${encodeURIComponent(state.currentJobId)}`, { method: "POST" }).catch(() => {});
+    }
     state.currentJobId = null;
     state.currentStatus = null;
     state.isStarting = false;
@@ -151,6 +159,35 @@
     $("uploadSpinner").classList.add("hidden");
     $("metadataPanel").classList.add("hidden");
     $("progressPanel").classList.add("hidden");
+    $("startAnalysisBtn").disabled = false;
+    if ($("cancelProcessingBtn")) $("cancelProcessingBtn").disabled = false;
+  }
+
+  function cancelUpload() {
+    if (state.uploadController) {
+      state.uploadController.abort();
+      state.uploadController = null;
+    }
+    $("uploadSpinner").classList.add("hidden");
+    $("fileInput").value = "";
+    showError("Video upload cancelled. You can select another file.");
+  }
+
+  async function cancelProcessing() {
+    const jobId = state.currentJobId;
+    stopPolling();
+    if ($("cancelProcessingBtn")) $("cancelProcessingBtn").disabled = true;
+    if (jobId) {
+      try {
+        await fetch(`/api/cancel/${encodeURIComponent(jobId)}`, { method: "POST" });
+      } catch {
+        // Ignore network error during cancellation
+      }
+    }
+    state.isStarting = false;
+    state.currentStatus = "cancelled";
+    $("progressStatusTitle").textContent = "Processing Cancelled";
+    $("progressMsg").textContent = "Cancelled by user. You can restart or upload a new video.";
     $("startAnalysisBtn").disabled = false;
   }
 
@@ -166,6 +203,8 @@
 
     resetUploadUI();
     $("uploadSpinner").classList.remove("hidden");
+    const controller = new AbortController();
+    state.uploadController = controller;
 
     const formData = new FormData();
     formData.append("file", file);
@@ -174,6 +213,7 @@
       const res = await fetch("/api/upload", {
         method: "POST",
         body: formData,
+        signal: controller.signal,
       });
       const data = await res.json();
       if (!res.ok) {
@@ -195,8 +235,15 @@
 
       $("metadataPanel").classList.remove("hidden");
     } catch (err) {
+      if (err && err.name === "AbortError") {
+        // Handled cleanly by cancelUpload / resetUploadUI
+        return;
+      }
       showError(err.message || "Failed to upload video.");
     } finally {
+      if (state.uploadController === controller) {
+        state.uploadController = null;
+      }
       $("uploadSpinner").classList.add("hidden");
     }
   }
@@ -223,6 +270,7 @@
 
     state.isStarting = true;
     $("startAnalysisBtn").disabled = true;
+    if ($("cancelProcessingBtn")) $("cancelProcessingBtn").disabled = false;
     $("progressPanel").classList.remove("hidden");
     $("progressStatusTitle").textContent = "Processing Video...";
     updateProgressUI(0, "Starting background analysis...");
@@ -266,10 +314,18 @@
           stopPolling();
           state.isStarting = false;
           await loadAndShowResults(jobId);
+        } else if (data.status === "cancelled") {
+          stopPolling();
+          state.isStarting = false;
+          $("progressStatusTitle").textContent = "Processing Cancelled";
+          $("startAnalysisBtn").disabled = false;
+          if ($("cancelProcessingBtn")) $("cancelProcessingBtn").disabled = true;
         } else if (data.status === "failed") {
           stopPolling();
           state.isStarting = false;
           $("progressStatusTitle").textContent = "Processing Failed";
+          $("startAnalysisBtn").disabled = false;
+          if ($("cancelProcessingBtn")) $("cancelProcessingBtn").disabled = true;
           showError(data.error || "Video processing failed.");
         }
       } catch (err) {
@@ -986,6 +1042,8 @@
     });
     $("resetUploadBtn").addEventListener("click", resetUploadUI);
     $("startAnalysisBtn").addEventListener("click", startAnalysis);
+    if ($("cancelUploadBtn")) $("cancelUploadBtn").addEventListener("click", cancelUpload);
+    if ($("cancelProcessingBtn")) $("cancelProcessingBtn").addEventListener("click", cancelProcessing);
     $("refreshHistoryBtn").addEventListener("click", loadHistory);
 
     $("trackSelect").addEventListener("change", (e) => {

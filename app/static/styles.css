@@ -1033,3 +1033,30 @@ body {
 .clickable-row:hover {
   background: var(--bg-soft);
 }
+
+.btn-danger {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.badge-cancelled {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--warning);
+}
+
+.progress-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.progress-footer .progress-msg {
+  margin: 0;
+}

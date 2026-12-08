@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import subprocess
+import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 import cv2
 import imageio_ffmpeg
@@ -21,6 +24,10 @@ from app.config import (
 
 class VideoValidationError(Exception):
     """Raised when an input video fails format, size, duration, or integrity checks."""
+
+
+class VideoCancelledError(Exception):
+    """Raised when video processing or re-encoding is cancelled by the user."""
 
 
 @dataclass
@@ -160,7 +167,12 @@ def validate_video_file(
     )
 
 
-def reencode_to_h264(raw_video_path: Path, final_video_path: Path) -> Path:
+def reencode_to_h264(
+    raw_video_path: Path,
+    final_video_path: Path,
+    cancel_event: Optional[threading.Event] = None,
+    timeout_seconds: float = 600.0,
+) -> Path:
     """Re-encode a raw MP4 to browser-playable H.264 (libx264, yuv420p, faststart)."""
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     final_video_path.parent.mkdir(parents=True, exist_ok=True)
@@ -175,7 +187,9 @@ def reencode_to_h264(raw_video_path: Path, final_video_path: Path) -> Path:
         "-pix_fmt",
         "yuv420p",
         "-preset",
-        "fast",
+        "veryfast",
+        "-threads",
+        "2",
         "-crf",
         "23",
         "-movflags",
@@ -184,16 +198,38 @@ def reencode_to_h264(raw_video_path: Path, final_video_path: Path) -> Path:
         str(final_video_path),
     ]
 
-    result = subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0 or not final_video_path.exists():
-        raise RuntimeError(
-            f"FFmpeg H.264 re-encoding failed (code {result.returncode}): "
-            f"{result.stderr.strip()[-500:]}"
+    started = time.monotonic()
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as stderr_file:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_file,
         )
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                final_video_path.unlink(missing_ok=True)
+                raise VideoCancelledError("Processing cancelled during H.264 re-encoding.")
+
+            if time.monotonic() - started > timeout_seconds:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                final_video_path.unlink(missing_ok=True)
+                raise RuntimeError("FFmpeg H.264 re-encoding timed out.")
+
+            time.sleep(0.2)
+
+        stderr_file.seek(0)
+        stderr_tail = stderr_file.read()[-500:].strip()
+        if proc.returncode != 0 or not final_video_path.exists():
+            raise RuntimeError(
+                f"FFmpeg H.264 re-encoding failed (code {proc.returncode}): {stderr_tail}"
+            )
     return final_video_path

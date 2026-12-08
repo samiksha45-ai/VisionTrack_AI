@@ -118,6 +118,7 @@ def create_app(manager: Optional[JobManager] = None) -> FastAPI:
         dest_path = UPLOAD_DIR / f"{job_id}_{original_name}"
 
         total_bytes = 0
+        upload_ok = False
         try:
             with open(dest_path, "wb") as out_file:
                 while True:
@@ -133,19 +134,19 @@ def create_app(manager: Optional[JobManager] = None) -> FastAPI:
                     out_file.write(chunk)
 
             meta = validate_video_file(dest_path)
+            upload_ok = True
         except HTTPException:
-            dest_path.unlink(missing_ok=True)
             raise
         except VideoValidationError as exc:
-            dest_path.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
-            dest_path.unlink(missing_ok=True)
             raise HTTPException(
                 status_code=400, detail=f"Failed to process uploaded video: {exc}"
             ) from exc
         finally:
             await file.close()
+            if not upload_ok:
+                dest_path.unlink(missing_ok=True)
 
         doc, db_err = jm.create_uploaded_job(
             meta=meta, original_filename=original_name, job_id=job_id
@@ -195,6 +196,23 @@ def create_app(manager: Optional[JobManager] = None) -> FastAPI:
             "db_error": db_err,
         }
 
+    @app.post("/api/cancel/{job_id}")
+    async def cancel_analysis(job_id: str) -> Dict[str, Any]:
+        jm: JobManager = app.state.job_manager
+        try:
+            job, db_err = jm.cancel_job(job_id)
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        return {
+            "job_id": job_id,
+            "status": job.get("status", "cancelled"),
+            "progress": job.get("progress", 0.0),
+            "progress_message": job.get("progress_message", "Cancelled by user."),
+            "db_connected": db_err is None,
+            "db_error": db_err,
+        }
+
     @app.get("/api/status/{job_id}")
     async def get_status(job_id: str) -> Dict[str, Any]:
         jm: JobManager = app.state.job_manager
@@ -225,6 +243,11 @@ def create_app(manager: Optional[JobManager] = None) -> FastAPI:
             raise HTTPException(
                 status_code=400,
                 detail=job.get("error") or "Video processing failed.",
+            )
+        if status == "cancelled":
+            raise HTTPException(
+                status_code=400,
+                detail="Video processing was cancelled.",
             )
 
         annotated_path = (job.get("file_paths") or {}).get("annotated_video")

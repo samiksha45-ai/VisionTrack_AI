@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Multi-Object Detection &amp; Movement Tracking System</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261208b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261208c" />
 </head>
 <body>
   <header class="topbar">
@@ -110,6 +110,7 @@
         <div class="spinner-row hidden" id="uploadSpinner">
           <div class="spinner"></div>
           <span>Uploading and validating video metadata...</span>
+          <button class="btn btn-danger btn-sm" id="cancelUploadBtn" type="button">Cancel Upload</button>
         </div>
 
         <!-- File metadata preview -->
@@ -176,7 +177,10 @@
           <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressTrack">
             <div class="progress-fill" id="progressFill" style="width: 0%;"></div>
           </div>
-          <p class="progress-msg" id="progressMsg">Initializing...</p>
+          <div class="progress-footer">
+            <p class="progress-msg" id="progressMsg">Initializing...</p>
+            <button class="btn btn-danger btn-sm" id="cancelProcessingBtn" type="button">Cancel Processing</button>
+          </div>
         </div>
       </div>
     </section>
@@ -603,8 +607,8 @@
   </main>
 
   <script src="/static/vendor/chart.umd.min.js"></script>
-  <script src="/static/js/seek.js?v=20261208b"></script>
-  <script src="/static/js/zone_editor.js?v=20261208b"></script>
-  <script src="/static/app.js?v=20261208b"></script>
+  <script src="/static/js/seek.js?v=20261208c"></script>
+  <script src="/static/js/zone_editor.js?v=20261208c"></script>
+  <script src="/static/app.js?v=20261208c"></script>
 </body>
 </html>

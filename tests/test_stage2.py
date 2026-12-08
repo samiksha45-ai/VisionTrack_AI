@@ -362,6 +362,55 @@ class Stage2Tests(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertIn("Simulated decode failure", res.json()["detail"])
 
+    def test_cancel_processing_unlocks_new_upload(self) -> None:
+        pg_store = FakePgStore()
+        started_ev = threading.Event()
+        from app.engine.pipeline import JobCancelledError
+
+        def cancellable_processor(
+            input_path, output_dir, output_prefix, frame_skip, conf, progress_callback, cancel_event
+        ):
+            started_ev.set()
+            for _ in range(100):
+                if cancel_event.is_set():
+                    raise JobCancelledError("Cancelled by user.")
+                time.sleep(0.02)
+            out_dir = Path(output_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_mp4 = out_dir / f"{output_prefix}_annotated.mp4"
+            out_json = out_dir / f"{output_prefix}_tracking.json"
+            _create_mp4_bytes(out_mp4, width=320, height=240, num_frames=4)
+            out_json.write_text('{"frames": []}', encoding="utf-8")
+            return {
+                "annotated_video_path": str(out_mp4),
+                "tracking_json_path": str(out_json),
+                "video_info": {"filename": Path(input_path).name, "width": 320, "height": 240},
+                "summary": {"total_unique_objects": 0, "category_counts": {"humans": 0, "vehicles": 0, "animals": 0}},
+            }
+
+        client, _ = self._build_client(pg_store.conn_factory, cancellable_processor)
+        sample_bytes = _create_mp4_bytes(self.temp_dir / "cancel.mp4")
+
+        up1 = client.post("/api/upload", files={"file": ("cancel1.mp4", sample_bytes, "video/mp4")}).json()
+        jid1 = up1["job_id"]
+        self.created_job_ids.append(jid1)
+        self.assertEqual(client.post(f"/api/start/{jid1}").status_code, 202)
+        self.assertTrue(started_ev.wait(timeout=2.0))
+
+        # Cancel job 1 -> status becomes cancelled and lock is released
+        c_res = client.post(f"/api/cancel/{jid1}")
+        self.assertEqual(c_res.status_code, 200)
+        self.assertEqual(c_res.json()["status"], "cancelled")
+
+        # Immediately upload and start job 2 without 409 lock!
+        up2 = client.post("/api/upload", files={"file": ("next2.mp4", sample_bytes, "video/mp4")})
+        self.assertEqual(up2.status_code, 200)
+        jid2 = up2.json()["job_id"]
+        self.created_job_ids.append(jid2)
+        self.assertEqual(client.post(f"/api/start/{jid2}").status_code, 202)
+        # Cancel job 2 cleanly too
+        self.assertEqual(client.post(f"/api/cancel/{jid2}").status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

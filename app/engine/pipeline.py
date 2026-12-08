@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gc
 import json
+import threading
 import time
 from collections import Counter, defaultdict, deque
 from pathlib import Path
@@ -29,6 +31,7 @@ from app.engine.tracker_utils import (
     vector_to_compass,
 )
 from app.engine.video_io import (
+    VideoCancelledError,
     VideoValidationError,
     reencode_to_h264,
     resize_frame_if_needed,
@@ -40,6 +43,10 @@ ProgressCallback = Callable[[float, str], None]
 
 class VideoProcessingError(Exception):
     """Raised when video validation, tracking, or encoding fails."""
+
+
+class JobCancelledError(Exception):
+    """Raised when processing is cancelled by the user."""
 
 
 def _notify(callback: Optional[ProgressCallback], percent: float, message: str) -> None:
@@ -146,6 +153,7 @@ def process_video(
     conf: float = DEFAULT_CONFIDENCE,
     max_width: int = MAX_FRAME_WIDTH,
     progress_callback: Optional[ProgressCallback] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Run YOLOv8n + BoT-SORT detection and tracking on a video.
 
@@ -210,6 +218,9 @@ def process_video(
 
     try:
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise JobCancelledError("Video processing was cancelled by the user.")
+
             ok, frame = cap.read()
             if not ok or frame is None:
                 break
@@ -284,6 +295,10 @@ def process_video(
                 )
 
             frame_idx += 1
+    except JobCancelledError:
+        if raw_video_path.exists():
+            raw_video_path.unlink(missing_ok=True)
+        raise
     finally:
         cap.release()
         writer.release()
@@ -293,9 +308,19 @@ def process_video(
             raw_video_path.unlink(missing_ok=True)
         raise VideoProcessingError("No frames could be processed from the video.")
 
+    # Release YOLO/PyTorch memory before spawning FFmpeg H.264 encode
+    del tracker
+    gc.collect()
+
     _notify(progress_callback, 92.0, "Re-encoding annotated video to H.264...")
     try:
-        reencode_to_h264(raw_video_path, final_video_path)
+        reencode_to_h264(
+            raw_video_path,
+            final_video_path,
+            cancel_event=cancel_event,
+        )
+    except VideoCancelledError as exc:
+        raise JobCancelledError(str(exc)) from exc
     finally:
         if raw_video_path.exists():
             raw_video_path.unlink(missing_ok=True)

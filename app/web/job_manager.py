@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import threading
 import uuid
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from app.config import DEFAULT_CONFIDENCE, JOB_OUTPUT_DIR
 from app.db.postgres import JobRepository, utc_now_iso
-from app.engine.pipeline import VideoProcessingError, process_video
+from app.engine.pipeline import JobCancelledError, VideoProcessingError, process_video
 from app.engine.video_io import VideoMetadata
 
 
@@ -34,6 +35,7 @@ class JobManager:
         self._lock = threading.Lock()
         self._active_job_id: Optional[str] = None
         self._live_progress: Dict[str, Tuple[float, str]] = {}
+        self._cancel_events: Dict[str, threading.Event] = {}
 
     def create_uploaded_job(
         self, meta: VideoMetadata, original_filename: str, job_id: Optional[str] = None
@@ -99,6 +101,8 @@ class JobManager:
                 raise VideoProcessingError("Uploaded source video is missing on disk.")
 
             self._active_job_id = job_id
+            cancel_event = threading.Event()
+            self._cancel_events[job_id] = cancel_event
             self._live_progress[job_id] = (0.0, "Queued for processing...")
             updated, db_err = self.repo.update_job(
                 job_id,
@@ -116,17 +120,58 @@ class JobManager:
 
         worker = threading.Thread(
             target=self._run_worker,
-            args=(job_id, Path(input_path), frame_skip, conf),
+            args=(job_id, Path(input_path), frame_skip, conf, cancel_event),
             daemon=True,
         )
         worker.start()
         return updated or job, db_err
 
+    def cancel_job(self, job_id: str) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Cancel an uploaded, queued, or actively processing job immediately."""
+        with self._lock:
+            job, db_err = self.repo.get_job(job_id)
+            if job is None:
+                raise JobNotFoundError(f"Job '{job_id}' was not found.")
+
+            ev = self._cancel_events.get(job_id)
+            if ev is not None:
+                ev.set()
+
+            if self._active_job_id == job_id:
+                self._active_job_id = None
+
+            status = job.get("status")
+            if status in {"completed", "failed", "cancelled"}:
+                return job, db_err
+
+            self._live_progress[job_id] = (float(job.get("progress") or 0.0), "Cancelled by user.")
+            updated, db_err = self.repo.update_job(
+                job_id,
+                {
+                    "status": "cancelled",
+                    "progress_message": "Cancelled by user.",
+                    "error": None,
+                    "completed_at": utc_now_iso(),
+                },
+            )
+            return updated or job, db_err
+
     def _run_worker(
-        self, job_id: str, input_path: Path, frame_skip: int, conf: float
+        self,
+        job_id: str,
+        input_path: Path,
+        frame_skip: int,
+        conf: float,
+        cancel_event: threading.Event,
     ) -> None:
         """Background worker that executes the Stage 1 engine and persists status."""
         last_persisted_pct = -5.0
+        if cancel_event.is_set():
+            with self._lock:
+                if self._active_job_id == job_id:
+                    self._active_job_id = None
+            return
+
         self.repo.update_job(
             job_id,
             {
@@ -140,6 +185,8 @@ class JobManager:
 
         def on_progress(pct: float, msg: str) -> None:
             nonlocal last_persisted_pct
+            if cancel_event.is_set():
+                return
             with self._lock:
                 self._live_progress[job_id] = (pct, msg)
             if pct - last_persisted_pct >= 5.0 or pct >= 90.0:
@@ -155,14 +202,21 @@ class JobManager:
 
         job_out_dir = JOB_OUTPUT_DIR / job_id
         try:
-            result = self.processor_fn(
-                input_path=input_path,
-                output_dir=job_out_dir,
-                output_prefix=job_id,
-                frame_skip=frame_skip,
-                conf=conf,
-                progress_callback=on_progress,
-            )
+            kwargs: Dict[str, Any] = {
+                "input_path": input_path,
+                "output_dir": job_out_dir,
+                "output_prefix": job_id,
+                "frame_skip": frame_skip,
+                "conf": conf,
+                "progress_callback": on_progress,
+            }
+            if "cancel_event" in inspect.signature(self.processor_fn).parameters:
+                kwargs["cancel_event"] = cancel_event
+
+            result = self.processor_fn(**kwargs)
+            if cancel_event.is_set():
+                raise JobCancelledError("Cancelled by user.")
+
             self.repo.update_job(
                 job_id,
                 {
@@ -182,21 +236,48 @@ class JobManager:
             )
             with self._lock:
                 self._live_progress[job_id] = (100.0, "Analysis complete.")
-        except Exception as exc:
-            err_msg = str(exc) or exc.__class__.__name__
+        except JobCancelledError:
             self.repo.update_job(
                 job_id,
                 {
-                    "status": "failed",
-                    "progress_message": "Analysis failed.",
-                    "error": err_msg,
+                    "status": "cancelled",
+                    "progress_message": "Cancelled by user.",
+                    "error": None,
                     "completed_at": utc_now_iso(),
                 },
             )
+            with self._lock:
+                self._live_progress[job_id] = (
+                    float((self._live_progress.get(job_id) or (0.0, ""))[0]),
+                    "Cancelled by user.",
+                )
+        except Exception as exc:
+            if cancel_event.is_set():
+                self.repo.update_job(
+                    job_id,
+                    {
+                        "status": "cancelled",
+                        "progress_message": "Cancelled by user.",
+                        "error": None,
+                        "completed_at": utc_now_iso(),
+                    },
+                )
+            else:
+                err_msg = str(exc) or exc.__class__.__name__
+                self.repo.update_job(
+                    job_id,
+                    {
+                        "status": "failed",
+                        "progress_message": "Analysis failed.",
+                        "error": err_msg,
+                        "completed_at": utc_now_iso(),
+                    },
+                )
         finally:
             with self._lock:
                 if self._active_job_id == job_id:
                     self._active_job_id = None
+                self._cancel_events.pop(job_id, None)
 
     def get_status(self, job_id: str) -> Tuple[Dict[str, Any], Optional[str]]:
         """Return live status and progress percentage for job_id."""
