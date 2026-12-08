@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import inspect
+import shutil
 import threading
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from app.config import DEFAULT_CONFIDENCE, JOB_OUTPUT_DIR
+from app.config import DEFAULT_CONFIDENCE, DEFAULT_IMGSZ, JOB_OUTPUT_DIR, UPLOAD_DIR
 from app.db.postgres import JobRepository, utc_now_iso
 from app.engine.pipeline import JobCancelledError, VideoProcessingError, process_video
 from app.engine.video_io import VideoMetadata
@@ -34,6 +35,7 @@ class JobManager:
         self.processor_fn = processor_fn
         self._lock = threading.Lock()
         self._active_job_id: Optional[str] = None
+        self._running_jobs: set[str] = set()
         self._live_progress: Dict[str, Tuple[float, str]] = {}
         self._cancel_events: Dict[str, threading.Event] = {}
 
@@ -74,6 +76,7 @@ class JobManager:
         job_id: str,
         frame_skip: int = 1,
         conf: float = DEFAULT_CONFIDENCE,
+        imgsz: int = DEFAULT_IMGSZ,
     ) -> Tuple[Dict[str, Any], Optional[str]]:
         """Start background processing for job_id, blocking duplicate runs."""
         with self._lock:
@@ -90,7 +93,11 @@ class JobManager:
                 raise DuplicateProcessingError(
                     f"Job '{job_id}' has already been processed."
                 )
-            if self._active_job_id is not None and self._active_job_id != job_id:
+            if (
+                self._active_job_id is not None
+                and self._active_job_id != job_id
+                and self._active_job_id in self._running_jobs
+            ):
                 raise DuplicateProcessingError(
                     f"Another job ('{self._active_job_id}') is currently processing. "
                     "Please wait for it to finish."
@@ -101,6 +108,7 @@ class JobManager:
                 raise VideoProcessingError("Uploaded source video is missing on disk.")
 
             self._active_job_id = job_id
+            self._running_jobs.add(job_id)
             cancel_event = threading.Event()
             self._cancel_events[job_id] = cancel_event
             self._live_progress[job_id] = (0.0, "Queued for processing...")
@@ -120,7 +128,7 @@ class JobManager:
 
         worker = threading.Thread(
             target=self._run_worker,
-            args=(job_id, Path(input_path), frame_skip, conf, cancel_event),
+            args=(job_id, Path(input_path), frame_skip, conf, imgsz, cancel_event),
             daemon=True,
         )
         worker.start()
@@ -162,6 +170,7 @@ class JobManager:
         input_path: Path,
         frame_skip: int,
         conf: float,
+        imgsz: int,
         cancel_event: threading.Event,
     ) -> None:
         """Background worker that executes the Stage 1 engine and persists status."""
@@ -212,6 +221,8 @@ class JobManager:
             }
             if "cancel_event" in inspect.signature(self.processor_fn).parameters:
                 kwargs["cancel_event"] = cancel_event
+            if "imgsz" in inspect.signature(self.processor_fn).parameters:
+                kwargs["imgsz"] = imgsz
 
             result = self.processor_fn(**kwargs)
             if cancel_event.is_set():
@@ -275,6 +286,7 @@ class JobManager:
                 )
         finally:
             with self._lock:
+                self._running_jobs.discard(job_id)
                 if self._active_job_id == job_id:
                     self._active_job_id = None
                 self._cancel_events.pop(job_id, None)
@@ -286,7 +298,27 @@ class JobManager:
             raise JobNotFoundError(f"Job '{job_id}' was not found.")
 
         with self._lock:
+            is_running_here = job_id in self._running_jobs
             live = self._live_progress.get(job_id)
+
+        # If DB says queued/processing from an earlier server process that restarted/OOM-killed,
+        # fail fast with a clear message instead of hanging forever.
+        if job.get("status") in {"queued", "processing"} and not is_running_here:
+            msg = (
+                "Processing was interrupted by a server restart (if hosting on a 512 MB RAM plan, "
+                "try Frame Skip 2–3, 480px Fast CPU, or a shorter video)."
+            )
+            updated, db_err = self.repo.update_job(
+                job_id,
+                {
+                    "status": "failed",
+                    "progress_message": "Interrupted by server restart.",
+                    "error": msg,
+                    "completed_at": utc_now_iso(),
+                },
+            )
+            job = updated or job
+
         progress = job.get("progress", 0.0)
         message = job.get("progress_message", "")
         if live is not None and job.get("status") in {"queued", "processing"}:
@@ -311,3 +343,58 @@ class JobManager:
         if job is None:
             raise JobNotFoundError(f"Job '{job_id}' was not found.")
         return job, db_err
+
+    def delete_job(self, job_id: str) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Delete a job from PostgreSQL and remove all associated files on disk."""
+        with self._lock:
+            job, _ = self.repo.get_job(job_id)
+            if job is None:
+                raise JobNotFoundError(f"Job '{job_id}' was not found.")
+            ev = self._cancel_events.get(job_id)
+            if ev is not None:
+                ev.set()
+            if self._active_job_id == job_id:
+                self._active_job_id = None
+            self._live_progress.pop(job_id, None)
+
+        freed_bytes = 0
+        # Remove uploaded source file(s)
+        if UPLOAD_DIR.exists():
+            for up_file in UPLOAD_DIR.glob(f"{job_id}_*"):
+                try:
+                    freed_bytes += up_file.stat().st_size
+                except OSError:
+                    pass
+                up_file.unlink(missing_ok=True)
+
+        # Remove explicit file_paths if outside standard folders
+        for path_str in (job.get("file_paths") or {}).values():
+            if path_str:
+                p = Path(path_str)
+                if p.exists() and p.is_file():
+                    try:
+                        freed_bytes += p.stat().st_size
+                    except OSError:
+                        pass
+                    p.unlink(missing_ok=True)
+
+        # Remove job artifact directory
+        job_dir = JOB_OUTPUT_DIR / job_id
+        if job_dir.exists():
+            for item in job_dir.rglob("*"):
+                if item.is_file():
+                    try:
+                        freed_bytes += item.stat().st_size
+                    except OSError:
+                        pass
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+        deleted, db_err = self.repo.delete_job(job_id)
+        return (
+            {
+                "deleted": bool(deleted),
+                "job_id": job_id,
+                "freed_bytes": freed_bytes,
+            },
+            db_err,
+        )

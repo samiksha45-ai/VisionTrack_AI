@@ -374,6 +374,33 @@ class JobRepository:
             fallback.sort(key=lambda d: d.get("created_at", ""), reverse=True)
             return fallback[:limit], False, err
 
+    def delete_job(self, job_id: str) -> Tuple[bool, Optional[str]]:
+        """Delete a job row and its associated zones from PostgreSQL and memory."""
+        with self._lock:
+            existed_local = job_id in self._memory_jobs or self._meta_file_path(job_id).exists()
+            self._memory_jobs.pop(job_id, None)
+
+        try:
+            with self._connect() as conn:
+                self._ensure_schema(conn)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"DELETE FROM {self.zones_table} WHERE job_id = %s;",
+                        (job_id,),
+                    )
+                    cur.execute(
+                        f"DELETE FROM {self.table_name} WHERE job_id = %s;",
+                        (job_id,),
+                    )
+                    deleted_db = (cur.rowcount or 0) > 0
+                conn.commit()
+            self._last_db_error = None
+            return bool(deleted_db or existed_local), None
+        except (psycopg.Error, OSError) as exc:
+            err = f"PostgreSQL delete failed ({exc.__class__.__name__}); removed local files only."
+            self._last_db_error = err
+            return existed_local, err
+
     def _zones_file_path(self, job_id: str) -> Path:
         return JOB_OUTPUT_DIR / job_id / "zones.json"
 

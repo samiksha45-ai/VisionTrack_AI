@@ -268,7 +268,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(zoneObj),
     });
-    const data = await res.json();
+    const data = await window.safeParseJson(res, "Zone request failed");
     if (!res.ok) throw new Error(data.detail || "Failed to save zone.");
     return data.zone;
   }
@@ -282,7 +282,7 @@
         body: JSON.stringify(zoneObj),
       }
     );
-    const data = await res.json();
+    const data = await window.safeParseJson(res, "Zone request failed");
     if (!res.ok) throw new Error(data.detail || "Failed to update zone.");
     return data.zone;
   }
@@ -293,7 +293,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ zones: zonesList }),
     });
-    const data = await res.json();
+    const data = await window.safeParseJson(res, "Zone request failed");
     if (!res.ok) throw new Error(data.detail || "Failed to sync zones.");
     editorState.zones = data.zones || [];
     if (editorState.onZonesChangedCallback) editorState.onZonesChangedCallback(editorState.zones);
@@ -468,7 +468,7 @@
         `/api/analysis/${encodeURIComponent(editorState.jobId)}/zones/compute`,
         { method: "POST" }
       );
-      const data = await res.json();
+      const data = await window.safeParseJson(res, "Zone request failed");
       if (!res.ok) throw new Error(data.detail || "Failed to compute zone statistics.");
       renderZoneStatsUI(data);
     } catch (err) {
@@ -737,7 +737,7 @@
           { method: "DELETE" }
         );
         if (!res.ok) {
-          const d = await res.json();
+          const d = await window.safeParseJson(res, "Failed to delete zone");
           throw new Error(d.detail || "Failed to delete zone.");
         }
         editorState.zones = editorState.zones.filter((z) => z.zone_id !== sel.zone_id);
@@ -865,7 +865,7 @@
 
     try {
       const res = await fetch(`/api/analysis/${encodeURIComponent(jobId)}/zones`);
-      const data = await res.json();
+      const data = await window.safeParseJson(res, "Zone request failed");
       if (!res.ok) throw new Error(data.detail || "Failed to load saved zones.");
       editorState.zones = data.zones || [];
       editorState.origWidth = data.original_width || 640;
@@ -878,7 +878,7 @@
       if (editorState.zones.length > 0) {
         const stRes = await fetch(`/api/analysis/${encodeURIComponent(jobId)}/zones/stats`);
         if (stRes.ok) {
-          const stData = await stRes.json();
+          const stData = await window.safeParseJson(stRes, "Failed to load zone stats");
           renderZoneStatsUI(stData);
         }
       } else {

@@ -16,6 +16,7 @@ from app.config import (
     ALLOWED_VIDEO_EXTENSIONS,
     BASE_DIR,
     DEFAULT_CONFIDENCE,
+    DEFAULT_IMGSZ,
     MAX_UPLOAD_SIZE_BYTES,
     UPLOAD_DIR,
 )
@@ -36,6 +37,7 @@ class StartAnalysisRequest(BaseModel):
 
     frame_skip: int = Field(default=1, ge=1, le=10)
     conf: float = Field(default=DEFAULT_CONFIDENCE, ge=0.05, le=0.95)
+    imgsz: int = Field(default=DEFAULT_IMGSZ, ge=320, le=960)
 
 
 def _sanitize_filename(filename: str) -> str:
@@ -179,6 +181,7 @@ def create_app(manager: Optional[JobManager] = None) -> FastAPI:
                 job_id=job_id,
                 frame_skip=req.frame_skip,
                 conf=req.conf,
+                imgsz=req.imgsz,
             )
         except JobNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -368,6 +371,20 @@ def create_app(manager: Optional[JobManager] = None) -> FastAPI:
             "count": len(formatted),
             "db_connected": db_connected,
             "db_error": db_error,
+        }
+
+    @app.delete("/api/jobs/{job_id}")
+    async def delete_job(job_id: str) -> Dict[str, Any]:
+        jm: JobManager = app.state.job_manager
+        try:
+            result, db_err = jm.delete_job(job_id)
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        return {
+            **result,
+            "db_connected": db_err is None,
+            "db_error": db_err,
         }
 
     return app

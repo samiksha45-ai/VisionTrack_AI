@@ -94,7 +94,7 @@
   async function checkHealth() {
     try {
       const res = await fetch("/api/health");
-      const data = await res.json();
+      const data = await window.safeParseJson(res, "Health check failed");
       updateDbBanner(Boolean(data.db_connected), data.db_error);
     } catch {
       updateDbBanner(false, "Unable to reach backend health endpoint.");
@@ -215,7 +215,7 @@
         body: formData,
         signal: controller.signal,
       });
-      const data = await res.json();
+      const data = await window.safeParseJson(res, "Video upload failed");
       if (!res.ok) {
         throw new Error(data.detail || "Video upload failed.");
       }
@@ -275,16 +275,17 @@
     $("progressStatusTitle").textContent = "Processing Video...";
     updateProgressUI(0, "Starting background analysis...");
 
-    const frameSkip = Number($("frameSkipSelect").value || 1);
+    const frameSkip = Number($("frameSkipSelect").value || 2);
+    const imgsz = $("imgszSelect") ? Number($("imgszSelect").value || 480) : 480;
     const conf = Number($("confSelect").value || 0.25);
 
     try {
       const res = await fetch(`/api/start/${encodeURIComponent(state.currentJobId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ frame_skip: frameSkip, conf }),
+        body: JSON.stringify({ frame_skip: frameSkip, conf, imgsz }),
       });
-      const data = await res.json();
+      const data = await window.safeParseJson(res, "Unable to start analysis");
       if (!res.ok) {
         throw new Error(data.detail || "Unable to start analysis.");
       }
@@ -300,13 +301,15 @@
 
   function beginPolling(jobId) {
     stopPolling();
+    let consecutiveErrors = 0;
     const poll = async () => {
       try {
         const res = await fetch(`/api/status/${encodeURIComponent(jobId)}`);
-        const data = await res.json();
+        const data = await window.safeParseJson(res, "Failed to read job status");
         if (!res.ok) {
           throw new Error(data.detail || "Failed to read job status.");
         }
+        consecutiveErrors = 0;
         updateDbBanner(Boolean(data.db_connected), data.db_error);
         updateProgressUI(data.progress, data.progress_message);
 
@@ -329,14 +332,21 @@
           showError(data.error || "Video processing failed.");
         }
       } catch (err) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors < 4) {
+          $("progressMsg").textContent = `Reconnecting to server (${consecutiveErrors}/3)...`;
+          return;
+        }
         stopPolling();
         state.isStarting = false;
+        $("startAnalysisBtn").disabled = false;
+        if ($("cancelProcessingBtn")) $("cancelProcessingBtn").disabled = true;
         showError(err.message || "Lost connection while polling job status.");
       }
     };
 
     poll();
-    state.pollTimer = setInterval(poll, 1000);
+    state.pollTimer = setInterval(poll, 1200);
   }
 
   // Results & Stage 3 Analytics Dashboard
@@ -592,7 +602,7 @@
       const res = await fetch(
         `/api/analysis/${encodeURIComponent(state.currentJobId)}/prediction?track_id=${encodeURIComponent(tid)}&time=${encodeURIComponent(currTime.toFixed(3))}&horizon=${encodeURIComponent(horizon)}`
       );
-      const data = await res.json();
+      const data = await window.safeParseJson(res, "Prediction failed");
       if (!res.ok) throw new Error(data.detail || "Prediction failed.");
 
       if (window.VisionSeek) window.VisionSeek.setPrediction(data);
@@ -750,7 +760,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }),
       });
-      const data = await res.json();
+      const data = await window.safeParseJson(res, "Failed to compute line crossings");
       if (!res.ok) {
         throw new Error(data.detail || "Failed to compute line crossings.");
       }
@@ -827,11 +837,11 @@
         fetch(`/api/analytics/${encodeURIComponent(jobId)}`),
       ]);
 
-      const data = await resResult.json();
+      const data = await window.safeParseJson(resResult, "Could not load results");
       if (!resResult.ok) {
         throw new Error(data.detail || "Could not load results.");
       }
-      const analytics = await resAnalytics.json();
+      const analytics = await window.safeParseJson(resAnalytics, "Could not load analytics");
       if (!resAnalytics.ok) {
         throw new Error(analytics.detail || "Could not load analytics.");
       }
@@ -925,7 +935,7 @@
         // Load Zone Editor immediately alongside per-frame sync data
         const framesPromise = fetch(`/api/analysis/${encodeURIComponent(jobId)}/frames`).then(async (framesRes) => {
           if (framesRes.ok && window.VisionSeek) {
-            const framesPayload = await framesRes.json();
+            const framesPayload = await window.safeParseJson(framesRes, "Failed to load frames");
             window.VisionSeek.setFrameData(framesPayload.frames || [], framesPayload.video_info || info);
           }
         });
@@ -964,7 +974,7 @@
 
     try {
       const res = await fetch("/api/history");
-      const data = await res.json();
+      const data = await window.safeParseJson(res, "Failed to load job history");
       updateDbBanner(Boolean(data.db_connected), data.db_error);
 
       const items = data.items || [];
@@ -986,12 +996,13 @@
             ? `${item.total_unique_objects}`
             : "-";
 
-        let actionHtml = `<span class="meta-label">${item.error ? "Failed" : "-"}</span>`;
+        let primaryBtn = "";
         if (status === "completed") {
-          actionHtml = `<button class="btn btn-secondary btn-sm history-view-btn" data-job="${item.job_id}" type="button">View Results</button>`;
+          primaryBtn = `<button class="btn btn-secondary btn-sm history-view-btn" data-job="${item.job_id}" type="button">View Results</button>`;
         } else if (status === "processing" || status === "queued") {
-          actionHtml = `<button class="btn btn-secondary btn-sm history-track-btn" data-job="${item.job_id}" type="button">Track (${Math.round(item.progress || 0)}%)</button>`;
+          primaryBtn = `<button class="btn btn-secondary btn-sm history-track-btn" data-job="${item.job_id}" type="button">Track (${Math.round(item.progress || 0)}%)</button>`;
         }
+        const deleteBtn = `<button class="btn btn-danger btn-sm history-delete-btn" data-job="${item.job_id}" type="button">Delete</button>`;
 
         tr.innerHTML = `
           <td><strong>${item.filename || item.job_id}</strong></td>
@@ -999,7 +1010,7 @@
           <td>${formatDuration(item.duration_seconds)} &bull; ${item.width || "-"}×${item.height || "-"}</td>
           <td>${totalText}</td>
           <td>${createdText}</td>
-          <td>${actionHtml}</td>
+          <td><div class="results-actions">${primaryBtn}${deleteBtn}</div></td>
         `;
         tbody.appendChild(tr);
       });
@@ -1014,6 +1025,32 @@
           $("metadataPanel").classList.add("hidden");
           $("progressPanel").classList.remove("hidden");
           beginPolling(btn.dataset.job);
+        });
+      });
+      tbody.querySelectorAll(".history-delete-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const jobId = btn.dataset.job;
+          if (!window.confirm("Delete this video analysis from PostgreSQL and free disk space?")) {
+            return;
+          }
+          btn.disabled = true;
+          btn.textContent = "Deleting...";
+          try {
+            const delRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+            const delData = await window.safeParseJson(delRes, "Failed to delete job");
+            if (!delRes.ok) {
+              throw new Error(delData.detail || "Failed to delete job.");
+            }
+            if (state.currentJobId === jobId) {
+              state.currentJobId = null;
+              $("navResultsBtn").disabled = true;
+            }
+            await loadHistory();
+          } catch (delErr) {
+            btn.disabled = false;
+            btn.textContent = "Delete";
+            showError(delErr.message || "Failed to delete analysis.");
+          }
         });
       });
     } catch (err) {

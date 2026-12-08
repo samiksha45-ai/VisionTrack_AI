@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Multi-Object Detection &amp; Movement Tracking System</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261208c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261208e" />
 </head>
 <body>
   <header class="topbar">
@@ -139,9 +139,16 @@
             <label class="field-group">
               <span>Frame Skip (CPU Speed)</span>
               <select id="frameSkipSelect">
-                <option value="1" selected>1 (Every frame — highest accuracy)</option>
-                <option value="2">2 (Every 2nd frame — ~2x faster)</option>
+                <option value="1">1 (Every frame — slowest)</option>
+                <option value="2" selected>2 (Every 2nd frame — Recommended Fast CPU)</option>
                 <option value="3">3 (Every 3rd frame — ~3x faster)</option>
+              </select>
+            </label>
+            <label class="field-group">
+              <span>Detection Speed / Detail</span>
+              <select id="imgszSelect">
+                <option value="480" selected>Fast CPU (480px — ~3x faster)</option>
+                <option value="640">High Detail (640px — slower CPU)</option>
               </select>
             </label>
             <label class="field-group">
@@ -607,8 +614,8 @@
   </main>
 
   <script src="/static/vendor/chart.umd.min.js"></script>
-  <script src="/static/js/seek.js?v=20261208c"></script>
-  <script src="/static/js/zone_editor.js?v=20261208c"></script>
-  <script src="/static/app.js?v=20261208c"></script>
+  <script src="/static/js/seek.js?v=20261208e"></script>
+  <script src="/static/js/zone_editor.js?v=20261208e"></script>
+  <script src="/static/app.js?v=20261208e"></script>
 </body>
 </html>

@@ -35,6 +35,7 @@ MAX_VIDEO_DURATION_SECONDS = 120.0        # 2 minutes
 DEFAULT_MODEL_NAME = "yolov8n.pt"
 DEFAULT_TRACKER = "botsort.yaml"
 DEFAULT_CONFIDENCE = 0.25
+DEFAULT_IMGSZ = 480
 TRAIL_MAX_LENGTH = 30
 STATIONARY_DISPLACEMENT_THRESHOLD_PX = 3.0  # Net displacement below this -> "Stationary"
 DIRECTION_WINDOW_POINTS = 10                # Recent points window for instantaneous direction

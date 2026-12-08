@@ -1,4 +1,21 @@
 (() => {
+  window.safeParseJson = async function safeParseJson(res, fallbackMsg = "Request failed") {
+    const raw = await res.text();
+    if (!raw || !raw.trim()) {
+      if (!res.ok) {
+        throw new Error(
+          `${fallbackMsg} (HTTP ${res.status} empty response — server may have restarted or exceeded memory limits).`
+        );
+      }
+      return {};
+    }
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new Error(`${fallbackMsg} (HTTP ${res.status}: unexpected non-JSON server response).`);
+    }
+  };
+
   const seekState = {
     videoEl: null,
     overlayCanvas: null,

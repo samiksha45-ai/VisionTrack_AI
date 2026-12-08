@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from typing import List
 
 import numpy as np
+import torch
 from ultralytics import YOLO
 
 from app.config import (
     DEFAULT_CONFIDENCE,
+    DEFAULT_IMGSZ,
     DEFAULT_MODEL_NAME,
     DEFAULT_TRACKER,
     TARGET_CLASSES,
@@ -37,12 +40,16 @@ class ObjectTracker:
         model_name: str = DEFAULT_MODEL_NAME,
         tracker_cfg: str = DEFAULT_TRACKER,
         conf: float = DEFAULT_CONFIDENCE,
+        imgsz: int = DEFAULT_IMGSZ,
     ) -> None:
         if "bytetrack" in tracker_cfg.lower():
             raise ValueError("ByteTrack is disabled; BoT-SORT (botsort.yaml) must be used.")
+        if not torch.cuda.is_available():
+            torch.set_num_threads(min(2, os.cpu_count() or 2))
         self.model = YOLO(model_name)
         self.tracker_cfg = tracker_cfg
         self.conf = conf
+        self.imgsz = imgsz
 
     def track_frame(self, frame: np.ndarray) -> List[TrackedDetection]:
         """Run detection + BoT-SORT tracking on a single BGR frame."""
@@ -52,6 +59,7 @@ class ObjectTracker:
             tracker=self.tracker_cfg,
             classes=TARGET_CLASS_IDS,
             conf=self.conf,
+            imgsz=self.imgsz,
             verbose=False,
         )
 

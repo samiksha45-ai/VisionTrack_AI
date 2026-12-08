@@ -93,6 +93,12 @@ class _FakePgCursor:
             job_id = params[0]
             self._store.zone_rows[job_id] = {}
             self._result = None
+        elif norm.startswith("DELETE FROM JOBS WHERE JOB_ID = %S"):
+            job_id = params[0]
+            if job_id in self._store.rows:
+                del self._store.rows[job_id]
+                self.rowcount = 1
+            self._result = None
         elif norm.startswith("INSERT INTO"):
             p = dict(params)
             row = {
@@ -410,6 +416,52 @@ class Stage2Tests(unittest.TestCase):
         self.assertEqual(client.post(f"/api/start/{jid2}").status_code, 202)
         # Cancel job 2 cleanly too
         self.assertEqual(client.post(f"/api/cancel/{jid2}").status_code, 200)
+
+    def test_delete_job_removes_db_and_disk_files(self) -> None:
+        pg_store = FakePgStore()
+        client, _ = self._build_client(pg_store.conn_factory, lambda **kw: {})
+        sample_bytes = _create_mp4_bytes(self.temp_dir / "todelete.mp4")
+
+        up = client.post("/api/upload", files={"file": ("todelete.mp4", sample_bytes, "video/mp4")})
+        self.assertEqual(up.status_code, 200)
+        jid = up.json()["job_id"]
+        self.created_job_ids.append(jid)
+
+        # Confirm upload file and job directory exist and row is in DB
+        self.assertTrue(any(UPLOAD_DIR.glob(f"{jid}_*")))
+        self.assertIn(jid, pg_store.rows)
+
+        # Delete job via API
+        del_res = client.delete(f"/api/jobs/{jid}")
+        self.assertEqual(del_res.status_code, 200)
+        self.assertTrue(del_res.json()["deleted"])
+        self.assertGreater(del_res.json()["freed_bytes"], 0)
+        self.assertNotIn(jid, pg_store.rows)
+        self.assertFalse(any(UPLOAD_DIR.glob(f"{jid}_*")))
+        self.assertFalse((JOB_OUTPUT_DIR / jid).exists())
+
+        # Deleting again returns 404
+        self.assertEqual(client.delete(f"/api/jobs/{jid}").status_code, 404)
+
+    def test_stale_processing_job_recovers_after_restart(self) -> None:
+        pg_store = FakePgStore()
+        repo = JobRepository(conn_factory=pg_store.conn_factory)
+        repo.create_job(
+            {
+                "job_id": "stale92job",
+                "filename": "crashed.mp4",
+                "status": "processing",
+                "progress": 92.0,
+                "progress_message": "Re-encoding annotated video to H.264...",
+                "file_paths": {},
+            }
+        )
+        client = TestClient(create_app(manager=JobManager(repository=repo, processor_fn=lambda **kw: {})))
+        st = client.get("/api/status/stale92job")
+        self.assertEqual(st.status_code, 200)
+        data = st.json()
+        self.assertEqual(data["status"], "failed")
+        self.assertIn("server restart", data["error"].lower())
 
 
 if __name__ == "__main__":

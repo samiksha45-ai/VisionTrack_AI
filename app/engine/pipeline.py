@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import gc
 import json
+import sys
 import threading
 import time
 from collections import Counter, defaultdict, deque
@@ -17,6 +19,7 @@ from app.config import (
     CATEGORIES,
     CLASS_TO_CATEGORY,
     DEFAULT_CONFIDENCE,
+    DEFAULT_IMGSZ,
     DEFAULT_OUTPUT_DIR,
     MAX_FRAME_WIDTH,
     STATIONARY_DISPLACEMENT_THRESHOLD_PX,
@@ -151,6 +154,7 @@ def process_video(
     output_prefix: Optional[str] = None,
     frame_skip: int = 1,
     conf: float = DEFAULT_CONFIDENCE,
+    imgsz: int = DEFAULT_IMGSZ,
     max_width: int = MAX_FRAME_WIDTH,
     progress_callback: Optional[ProgressCallback] = None,
     cancel_event: Optional[threading.Event] = None,
@@ -181,7 +185,7 @@ def process_video(
     _notify(progress_callback, 4.0, "Loading YOLOv8n + BoT-SORT tracker...")
     from app.engine.detector import ObjectTracker
 
-    tracker = ObjectTracker(conf=conf)
+    tracker = ObjectTracker(conf=conf, imgsz=imgsz)
 
     cap = cv2.VideoCapture(str(meta.path))
     if not cap.isOpened():
@@ -308,9 +312,14 @@ def process_video(
             raw_video_path.unlink(missing_ok=True)
         raise VideoProcessingError("No frames could be processed from the video.")
 
-    # Release YOLO/PyTorch memory before spawning FFmpeg H.264 encode
+    # Release YOLO/PyTorch memory back to OS before spawning FFmpeg H.264 encode
     del tracker
     gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
     _notify(progress_callback, 92.0, "Re-encoding annotated video to H.264...")
     try:
@@ -423,7 +432,7 @@ def process_video(
     }
 
     with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
+        json.dump(payload, f, separators=(",", ":"))
 
     _notify(progress_callback, 100.0, "Processing complete.")
 
