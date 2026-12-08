@@ -132,11 +132,11 @@ class JobManager:
             {
                 "status": "processing",
                 "progress": 1.0,
-                "progress_message": "Initializing AI detection and tracking...",
+                "progress_message": "Initializing object detection and tracking...",
             },
         )
         with self._lock:
-            self._live_progress[job_id] = (1.0, "Initializing AI detection and tracking...")
+            self._live_progress[job_id] = (1.0, "Initializing object detection and tracking...")
 
         def on_progress(pct: float, msg: str) -> None:
             nonlocal last_persisted_pct

@@ -196,7 +196,7 @@ def generate_pdf_report(
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     story: List[Any] = []
 
-    story.append(Paragraph("AI Multi-Object Detection &amp; Movement Tracking Report", title_style))
+    story.append(Paragraph("Multi-Object Detection &amp; Movement Tracking Report", title_style))
     story.append(
         Paragraph(
             f"Generated: <b>{generated_at}</b> &nbsp;|&nbsp; Source File: <b>{video_info.get('filename', 'N/A')}</b>",

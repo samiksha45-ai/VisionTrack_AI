@@ -174,7 +174,8 @@ class Stage2Tests(unittest.TestCase):
 
         home = client.get("/")
         self.assertEqual(home.status_code, 200)
-        self.assertIn("VisionTrack AI", home.text)
+        self.assertIn("Multi-Object Detection &amp; Movement Tracking System", home.text)
+        self.assertNotIn("VisionTrack AI", home.text)
         self.assertIn("PostgreSQL", home.text)
         self.assertIn("themeToggleBtn", home.text)
 

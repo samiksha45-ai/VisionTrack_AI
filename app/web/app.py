@@ -63,7 +63,7 @@ def _iter_file_range(
 def create_app(manager: Optional[JobManager] = None) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     app = FastAPI(
-        title="AI Multi-Object Detection & Movement Tracking System",
+        title="Multi-Object Detection & Movement Tracking System",
         version="2.0.0",
     )
     app.state.job_manager = manager or JobManager()
